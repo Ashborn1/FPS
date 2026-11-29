@@ -1,0 +1,233 @@
+/* A wide tactical buy board, not a stacked store list. */
+#game-hud #shop {
+  z-index: 18;
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: rgba(5, 14, 21, .91);
+  backdrop-filter: blur(16px);
+}
+
+#game-hud .buy-menu {
+  width: min(1320px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #8bb5bb40;
+  background: linear-gradient(120deg, #223c4140, transparent 55%), #101e28;
+  box-shadow: 0 24px 100px #0008;
+}
+
+.buy-header {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 22px 26px;
+  border-bottom: 1px solid #8bb5bb40;
+}
+
+.buy-eyebrow, .buy-wallet > span {
+  color: #9eafb8;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .18em;
+}
+
+.buy-brand { flex: 1; }
+.buy-brand h2 {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 5px 0 0;
+  font-size: clamp(22px, 3vw, 36px);
+  font-weight: 850;
+  letter-spacing: .09em;
+  line-height: 1;
+}
+
+#shop-countdown {
+  border: 1px solid #63e3c260;
+  padding: 5px 9px;
+  color: var(--ui-mint);
+  font-size: 13px;
+  letter-spacing: .02em;
+}
+
+.buy-wallet { display: grid; gap: 3px; text-align: right; }
+#game-hud #shop-credits { color: #b4f8da; font-size: 26px; letter-spacing: .03em; }
+#game-hud #close-shop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 0 0 24px;
+  border: 0;
+  border-left: 1px solid #8bb5bb40;
+  background: none;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .1em;
+}
+#close-shop > span { font-size: 30px; font-weight: 300; }
+#close-shop kbd { color: #9eafb8; font: inherit; font-size: 9px; }
+.buy-subheader {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 26px;
+  color: #9eafb8;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+.buy-subheader b { margin: 0 8px; color: #63e3c2; }
+.buy-rotate-hint { display: none; }
+.buy-board-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+  scrollbar-width: thin;
+  scrollbar-color: #476264 #14232e;
+}
+#game-hud #shop-items {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(128px, 1fr)) minmax(128px, .9fr);
+  gap: 8px;
+  min-width: 820px;
+  padding: 0 22px 18px;
+}
+.buy-column { min-width: 0; }
+.buy-column h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 32px;
+  margin: 0 0 6px;
+  padding: 8px 10px;
+  background: #d8edf014;
+  border-top: 2px solid #a9c7c64d;
+  font-size: 10px;
+  letter-spacing: .11em;
+}
+.buy-column h3 small { color: #9eafb8; font-size: 9px; font-weight: 500; }
+.buy-column-items { display: grid; gap: 6px; }
+#game-hud .buy-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 88px;
+  padding: 8px 10px;
+  border: 1px solid #9cbab72e;
+  border-radius: 0;
+  background: linear-gradient(125deg, #aacac513, #aacac505);
+  text-align: left;
+  transition: background 120ms ease, border-color 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.buy-card-top { display: flex; justify-content: space-between; gap: 4px; color: #c6d5d6; font-size: 9px; font-weight: 650; }
+.buy-card-state { color: #90b1aa; font-size: 8px; }
+.weapon-silhouette { align-self: center; width: 90%; height: 42px; color: #c4d3d5; filter: drop-shadow(0 3px 1px #0006); }
+.buy-card strong { font-size: 10px; font-weight: 750; letter-spacing: .05em; }
+#game-hud .buy-card.is-equipped { border-color: #63e3c2; background: #2c85664a; }
+.buy-card.is-equipped .buy-card-state { color: #9bf8cf; }
+#game-hud .buy-card.is-unaffordable { background: #040b121c; color: #91a2aa; }
+.buy-card.is-unaffordable .weapon-silhouette { opacity: .4; }
+.buy-card.is-unaffordable .buy-card-top { color: #85979f; }
+#game-hud .buy-card:hover { border-color: #b4f8da; background: #63e3c21f; }
+#game-hud .buy-card:active { background: #63e3c233; }
+#shop button:focus-visible, .buy-board-scroll:focus-visible { outline: 2px solid #b4f8da; outline-offset: -3px; }
+.patch-icon { align-self: center; color: #c5dfd8; font-size: 44px; line-height: 1.3; }
+.buy-gear .buy-card { min-height: 154px; }
+.buy-gear .buy-card > small { margin-top: 5px; color: #90a7ad; font-size: 9px; }
+.buy-health { padding: 20px 10px; }
+.buy-health > span { font-size: 8px; color: #9eafb8; letter-spacing: .12em; }
+.buy-health > strong { display: block; margin: 8px 0; font-size: 27px; font-weight: 500; }
+.buy-health strong small { color: #9eafb8; font-size: 10px; }
+.buy-health meter { width: 100%; height: 6px; accent-color: #63e3c2; }
+.buy-health p { margin: 14px 0 0; color: #91a6ae; font-size: 10px; line-height: 1.7; }
+.buy-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 26px;
+  border-top: 1px solid #8bb5bb40;
+  background: #08121b80;
+}
+#shop-intel { margin-top: 5px; color: #d5e4e2; font-size: 10px; line-height: 1.5; }
+#shop-feedback { margin-top: 3px; color: #a7bcb7; font-size: 10px; line-height: 1.5; }
+#game-hud #shop-ready {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  gap: 26px;
+  min-height: 44px;
+  padding: 12px 20px;
+  border: 1px solid #8ff3c3;
+  border-radius: 0;
+  background: #a3efca;
+  color: #102d2b;
+  font-size: 11px;
+  font-weight: 850;
+  letter-spacing: .09em;
+}
+#game-hud #shop-ready:hover { background: #c9ffdf; }
+
+/* Lift the fixed HUD stacking context above the external utility buttons. */
+#game-hud.shop-open { z-index: 10; }
+
+/* Keep dialogs above configurable controls and weapon slots. */
+#game-hud #pause-overlay { z-index: 19; }
+#game-hud #mobile-controls .touch-button { touch-action: none; -webkit-touch-callout: none; }
+
+@media (max-width: 900px) {
+  .buy-header { padding: 14px 16px; gap: 16px; }
+  .buy-wallet > span { font-size: 8px; }
+  #game-hud #shop-credits { font-size: 21px; }
+  .buy-subheader { padding: 10px 16px; font-size: 8px; }
+  #game-hud #shop-items { padding: 0 12px 12px; gap: 6px; }
+  #close-shop kbd { display: none; }
+  .buy-footer { padding: 12px 16px; }
+}
+
+@media (max-width: 600px) and (orientation: portrait) {
+  #game-hud #shop { padding: max(12px, env(safe-area-inset-top)) 8px max(12px, env(safe-area-inset-bottom)); }
+  .buy-header { flex-wrap: wrap; gap: 12px; }
+  .buy-brand { flex-basis: 55%; }
+  .buy-eyebrow { font-size: 7px; }
+  .buy-brand h2 { font-size: 22px; gap: 10px; }
+  #game-hud #close-shop { margin-left: auto; padding-left: 12px; }
+  .buy-wallet { text-align: left; }
+  .buy-wallet > span { display: none; }
+  .buy-subheader > span:last-child { display: none; }
+  .buy-rotate-hint { display: block; margin: 0; padding: 0 16px 12px; color: #9eafb8; font-size: 10px; }
+  .buy-footer { align-items: stretch; flex-direction: column; gap: 10px; }
+  #game-hud #shop-ready { width: 100%; }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+  #game-hud #shop { padding-top: max(6px, env(safe-area-inset-top)); padding-bottom: max(6px, env(safe-area-inset-bottom)); }
+  .buy-header { padding: 8px 14px; gap: 20px; }
+  .buy-brand .buy-eyebrow { display: none; }
+  .buy-brand h2 { margin: 0; font-size: 22px; }
+  .buy-wallet { display: flex; align-items: center; gap: 10px; }
+  #game-hud #shop-credits { font-size: 20px; }
+  #game-hud #close-shop { min-height: 44px; }
+  .buy-subheader { padding: 6px 14px; font-size: 8px; }
+  #game-hud #shop-items { min-width: 740px; grid-template-columns: repeat(6, minmax(112px, 1fr)); padding: 0 8px 8px; gap: 5px; }
+  .buy-column h3 { min-height: 27px; font-size: 9px; padding: 5px 7px; }
+  #game-hud .buy-card { min-height: 70px; padding: 6px 7px; }
+  .weapon-silhouette { height: 29px; }
+  .buy-card strong { font-size: 9px; }
+  .buy-card-top { font-size: 8px; }
+  .buy-card-state { font-size: 7px; }
+  .buy-footer { padding: 7px 14px; gap: 12px; }
+  .buy-footer .buy-eyebrow { display: none; }
+  #shop-intel, #shop-feedback { font-size: 9px; margin-top: 0; }
+  #game-hud #shop-ready { padding: 8px 12px; font-size: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #game-hud .buy-card { transition: none; }
+}
