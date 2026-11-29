@@ -3,6 +3,7 @@ import {
   MeshBuilder, StandardMaterial, Color3, Color4, Mesh, Ray,
 } from '@babylonjs/core'
 import { settings, initMenu, applyMobileControlLayout } from './settings'
+import { PlayerJump } from './jump'
 
 document.body.style.cssText =
   'margin:0;overflow:hidden;background:#080d14;touch-action:none;user-select:none;-webkit-user-select:none'
@@ -381,13 +382,21 @@ ui.innerHTML = `
       <button class="deploy-button" type="submit"><span>SAVE</span><b>PROFILE</b><i aria-hidden="true">→</i></button>
     </form>
   </div>
-  <div id="shop">
-    <div class="panel">
-      <div id="shop-title"><h2>FIELD SHOP</h2><span id="shop-credits">$ 1200</span></div>
-      <p>Purchase and equip a weapon, or restore health. Shop is open between rounds.</p>
-      <div id="shop-items"></div>
-      <button class="action" id="close-shop">CLOSE · B</button>
-    </div>
+  <div id="shop" role="dialog" aria-modal="true" aria-labelledby="shop-heading">
+    <section class="buy-menu">
+      <header class="buy-header">
+        <div class="buy-brand"><span class="buy-eyebrow">BREAKPOINT / FIELD OPERATIONS</span><h2 id="shop-heading">BUY PHASE<span id="shop-countdown">15s</span></h2></div>
+        <div class="buy-wallet"><span>AVAILABLE CREDITS</span><strong id="shop-credits">$ 1200</strong></div>
+        <button id="close-shop" type="button" aria-label="Close buy menu">CLOSE <kbd>B / ESC</kbd><span aria-hidden="true">×</span></button>
+      </header>
+      <div class="buy-subheader"><span>ARMORY <b>/</b> SELECT YOUR LOADOUT</span><span>01 PRIMARY <b>·</b> 02 SIDEARM <b>·</b> 03 MELEE</span></div>
+      <p class="buy-rotate-hint">Best in landscape. Swipe sideways to browse all weapon classes.</p>
+      <div class="buy-board-scroll" tabindex="0" aria-label="Weapon categories. Scroll sideways on narrow screens."><div id="shop-items"></div></div>
+      <footer class="buy-footer">
+        <div><span class="buy-eyebrow">LOADOUT INTEL</span><div id="shop-intel">Select a weapon to purchase and equip it.</div><div id="shop-feedback" role="status" aria-live="polite">Purchases replace the weapon in that slot.</div></div>
+        <button id="shop-ready" type="button">READY UP <span aria-hidden="true">→</span></button>
+      </footer>
+    </section>
   </div>
   <div id="pause-overlay">
     <div class="panel">
@@ -586,8 +595,7 @@ let resultTime = 0
 let lastRoundWon = false
 let lastShotAt = 0
 let reloadUntil = 0
-let jumpVelocity = 0
-let onGround = true
+const playerJump = new PlayerJump()
 let recoil = 0
 let meleeSwingRemaining = 0
 let isMouseLocked = false
@@ -807,7 +815,9 @@ function refreshHud() {
   roundButton.style.display = phase === 'buy' ? 'block' : 'none'
   roundButton.textContent = phase === 'buy' ? `START ROUND · ${Math.ceil(buyTime)}s` : 'START ROUND'
   get('pause-shop-button').style.display = phase === 'buy' || phase === 'result' ? 'block' : 'none'
-  get('shop-credits').textContent = `$ ${credits}`
+  get('shop-credits').textContent = `$ ${credits.toLocaleString()}`
+  get('shop-countdown').textContent = `${Math.ceil(phase === 'result' ? resultTime : buyTime)}s`
+  get('shop-ready').textContent = phase === 'buy' ? 'READY UP →' : 'RETURN TO FIELD →'
   refreshLockButton()
   drawMinimap()
   if (phase === 'result') {
@@ -825,21 +835,28 @@ function openShop() {
   document.exitPointerLock()
   paused = false
   pausePanel.style.display = 'none'
+  resetGameplayInput()
   shopPanel.style.display = 'flex'
+  ui.classList.add('shop-open')
+  get('shop-feedback').textContent = 'Purchases replace the weapon in that slot.'
   refreshShop()
+  get('close-shop').focus()
 }
 
 function closeShop(restoreMouseLock = true) {
   shopPanel.style.display = 'none'
+  ui.classList.remove('shop-open')
   const shouldRestore = restoreLockAfterShop && restoreMouseLock
   restoreLockAfterShop = false
   if (shouldRestore) requestMouseLock()
+  if (playing) get('shop-button').focus({ preventScroll: true })
 }
 
 function pauseGame() {
   if (!playing || phase === 'ready') return
   restoreLockAfterPause = document.pointerLockElement === canvas || isMouseLocked
   paused = true
+  resetGameplayInput()
   document.exitPointerLock()
   pausePanel.style.display = 'flex'
 }
@@ -851,63 +868,99 @@ function resumeGame() {
   restoreLockAfterPause = false
 }
 
-function refreshShop() {
-  shopItems.replaceChildren()
-  let currentCategory: WeaponCategory | undefined
-  for (const id of firearmIds) {
-    const weapon = weapons[id]
-    if (weapon.category !== currentCategory) {
-      currentCategory = weapon.category
-      const heading = document.createElement('h3')
-      heading.className = 'shop-category'
-      heading.textContent = currentCategory
-      shopItems.appendChild(heading)
-    }
-    const button = document.createElement('button')
-    button.className = 'action'
-    const slot: WeaponSlot = weapon.category === 'PISTOL' ? 2 : 1
-    const equipped = inventory[slot] === id
-    const rate = Math.round(60 / weapon.fireDelay)
-    const firingStyle = weapon.pellets && weapon.pellets > 1 ? `${weapon.pellets} PELLETS` : `${rate} RPM`
-    button.innerHTML = `${weapon.name} <span class="price">${equipped ? 'EQUIPPED' : `$ ${weapon.cost}`}</span><br><small>${weapon.headDamage} head / ${weapon.bodyDamage} body · ${firingStyle}</small>`
-    button.addEventListener('click', () => {
-      if (equipped) {
-        selectSlot(slot)
-        closeShop()
-        return
-      }
-      if (credits < weapon.cost) {
-        setBanner('Not enough credits')
-        return
-      }
-      credits -= weapon.cost
-      inventory[slot] = id
-      ammo[id] = { magazine: weapon.magazine, reserve: weapon.reserve }
-      selectSlot(slot)
-      updateGun()
-      refreshHud()
-      refreshShop()
-    })
-    shopItems.appendChild(button)
+function weaponSilhouette(category: WeaponCategory) {
+  const paths: Record<WeaponCategory, string> = {
+    PISTOL: 'M35 19h78v7h9v8H83l-5 25H61l5-25H42l-7-7z M46 15h57v4H46z',
+    RIFLE: 'M9 28l23 2 6-9h57v-7h20v7h15v5h39v5h-39v7H93l-5 22H73l6-22H61l-4 15H46l3-17-17-1-23 11z M78 16h18v5H78z',
+    SMG: 'M20 26h26v-7h57v5h25v5h27v6h-38v8H92l-3 19H75l2-20H64l-5 13H47l4-18-31 8z',
+    SHOTGUN: 'M8 31l27-4h47v-5h82v6H97v5h59v8H85l-8 13H65l5-15H42L8 50z',
+    LMG: 'M7 30l30-3 8-7h67v5h54v7h-52v10H96v15H65V42H53l-5 14H36l3-20L7 47z M62 15h38v5H62z M136 33l13 27h-5l-15-27z',
+    MELEE: 'M20 40l45-8L151 17l-48 30-38-6-40 10z',
   }
-  const heal = document.createElement('button')
-  heal.className = 'action'
-  heal.innerHTML = `FIELD PATCH <span class="price">$ 350</span><br><small>Restore 40 health</small>`
+  return `<svg class="weapon-silhouette" viewBox="0 0 180 72" aria-hidden="true"><path fill="currentColor" d="${paths[category]}"/></svg>`
+}
+
+function refreshShop(focusItem?: string) {
+  shopItems.replaceChildren()
+  const categories: { id: Exclude<WeaponCategory, 'MELEE'>; label: string; slot: string }[] = [
+    { id: 'PISTOL', label: 'SIDEARMS', slot: '02' },
+    { id: 'SMG', label: 'SMGS', slot: '01' },
+    { id: 'RIFLE', label: 'RIFLES', slot: '01' },
+    { id: 'SHOTGUN', label: 'SHOTGUNS', slot: '01' },
+    { id: 'LMG', label: 'HEAVY', slot: '01' },
+  ]
+  for (const category of categories) {
+    const column = document.createElement('section')
+    column.className = 'buy-column'
+    column.innerHTML = `<h3><span>${category.label}</span><small>${category.slot}</small></h3><div class="buy-column-items"></div>`
+    const items = column.querySelector('.buy-column-items')!
+    for (const id of firearmIds.filter((id) => weapons[id].category === category.id)) {
+      const weapon = weapons[id]
+      const slot: WeaponSlot = weapon.category === 'PISTOL' ? 2 : 1
+      const equipped = inventory[slot] === id
+      const affordable = credits >= weapon.cost
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = `buy-card${equipped ? ' is-equipped' : ''}${!equipped && !affordable ? ' is-unaffordable' : ''}`
+      button.dataset.item = id
+      button.setAttribute('aria-label', `${weapon.name}, ${equipped ? 'equipped' : weapon.cost === 0 ? 'free' : `${weapon.cost} credits`}${!equipped && !affordable ? ', insufficient credits' : ''}`)
+      button.setAttribute('aria-disabled', String(!equipped && !affordable))
+      button.setAttribute('aria-pressed', String(equipped))
+      button.innerHTML = `<span class="buy-card-top"><span>${weapon.cost === 0 ? 'FREE' : `$ ${weapon.cost.toLocaleString()}`}</span><span class="buy-card-state">${equipped ? '✓ OWNED' : !affordable ? 'LOCKED' : 'BUY +'}</span></span>${weaponSilhouette(weapon.category)}<strong>${weapon.name}</strong>`
+      const inspect = () => {
+        get('shop-intel').textContent = `${weapon.name} / ${weapon.headDamage} HEAD · ${weapon.bodyDamage} BODY${weapon.pellets && weapon.pellets > 1 ? ` × ${weapon.pellets} PELLETS` : ''} · ${weapon.magazine} ROUNDS · ${weapon.automatic ? 'AUTO' : 'SEMI'}`
+      }
+      button.addEventListener('pointerenter', inspect)
+      button.addEventListener('focus', inspect)
+      button.addEventListener('click', () => {
+        if (phase !== 'buy' && phase !== 'result') return
+        inspect()
+        if (equipped) {
+          selectSlot(slot)
+          get('shop-feedback').textContent = `${weapon.name} is already equipped. No credits spent.`
+          return
+        }
+        if (credits < weapon.cost) {
+          get('shop-feedback').textContent = `Need $ ${(weapon.cost - credits).toLocaleString()} more for ${weapon.name}.`
+          return
+        }
+        credits -= weapon.cost
+        inventory[slot] = id
+        ammo[id] = { magazine: weapon.magazine, reserve: weapon.reserve }
+        selectSlot(slot)
+        updateGun()
+        get('shop-feedback').textContent = `${weapon.name} purchased and equipped in ${slot === 1 ? 'primary' : 'sidearm'} slot.`
+        refreshHud()
+        refreshShop(id)
+      })
+      items.appendChild(button)
+    }
+    shopItems.appendChild(column)
+  }
+  const gear = document.createElement('section')
+  gear.className = 'buy-column buy-gear'
+  gear.innerHTML = `<h3><span>SUPPORT</span><small>+</small></h3><div class="buy-column-items"><button type="button" class="buy-card" data-item="patch"><span class="buy-card-top"><span>$ 350</span><span>${health >= 100 ? 'FULL HP' : 'BUY +'}</span></span><span class="patch-icon" aria-hidden="true">✚</span><strong>FIELD PATCH</strong><small>RESTORE 40 HP</small></button><div class="buy-health"><span>VITAL STATUS</span><strong>${Math.ceil(health)}<small> / 100 HP</small></strong><meter min="0" max="100" value="${health}" aria-label="Current health"></meter><p>One primary. One sidearm.<br>Make every credit count.</p></div></div>`
+  const heal = gear.querySelector<HTMLButtonElement>('button')!
+  heal.classList.toggle('is-unaffordable', health >= 100 || credits < 350)
+  heal.setAttribute('aria-disabled', String(health >= 100 || credits < 350))
   heal.addEventListener('click', () => {
+    if (phase !== 'buy' && phase !== 'result') return
     if (health >= 100) {
-      setBanner('Health is already full')
+      get('shop-feedback').textContent = 'Health is already full. No patch needed.'
       return
     }
     if (credits < 350) {
-      setBanner('Not enough credits')
+      get('shop-feedback').textContent = `Need $ ${350 - credits} more for a field patch.`
       return
     }
     credits -= 350
     health = Math.min(100, health + 40)
+    get('shop-feedback').textContent = 'Field patch applied. Restored up to 40 HP.'
     refreshHud()
-    refreshShop()
+    refreshShop('patch')
   })
-  shopItems.appendChild(heal)
+  shopItems.appendChild(gear)
+  if (focusItem) shopItems.querySelector<HTMLButtonElement>(`[data-item="${focusItem}"]`)?.focus({ preventScroll: true })
 }
 
 type Enemy = { id: number; root: Mesh; head: Mesh; health: number; cooldown: number; alive: boolean }
@@ -1099,7 +1152,9 @@ function beginBuyPhase() {
   paused = false
   buyTime = 15
   health = 100
-  camera.position.set(playerStart.x, 1.7, playerStart.z)
+  playerJump.reset()
+  resetGameplayInput()
+  camera.position.set(playerStart.x, playerJump.height, playerStart.z)
   camera.rotation.x = 0
   clearEnemies()
   for (const id of [inventory[1], inventory[2]]) {
@@ -1189,7 +1244,7 @@ function makeBulletRay(weapon: Weapon, pelletIndex = 0) {
   const spread =
     weapon.baseSpread +
     (moving ? weapon.moveSpread : 0) +
-    (onGround ? 0 : weapon.airSpread) +
+    (playerJump.grounded ? 0 : weapon.airSpread) +
     heat
   const angle = random(0, Math.PI * 2)
   const radius = Math.sqrt(random(0, 1)) * spread * (weapon.category === 'SHOTGUN' ? 3.5 : 1)
@@ -1309,6 +1364,27 @@ let lastLookX = 0
 let lastLookY = 0
 let fireInterval: number | undefined
 
+function gameplayInputAllowed() {
+  return playing && !paused && (phase === 'buy' || phase === 'active') &&
+    shopPanel.style.display !== 'flex' && pausePanel.style.display !== 'flex' &&
+    get('settings-panel').style.display !== 'flex' && !document.getElementById('mobile-layout-editor')
+}
+
+function requestJump() {
+  playerJump.request(gameplayInputAllowed())
+}
+
+function resetGameplayInput() {
+  keys.clear()
+  move.x = 0
+  move.z = 0
+  moveId = null
+  lookId = null
+  joystickBase.style.display = 'none'
+  joystickKnob.style.display = 'none'
+  stopFiring()
+}
+
 function look(dx: number, dy: number) {
   const sensitivity = 0.0032 * settings.sens
   camera.rotation.y += dx * sensitivity
@@ -1330,6 +1406,7 @@ function releasePointer(e: PointerEvent) {
 }
 
 canvas.addEventListener('pointerdown', (event) => {
+  if (!gameplayInputAllowed()) return
   if (event.pointerType === 'touch') {
     canvas.setPointerCapture(event.pointerId)
     if (event.clientX < window.innerWidth * 0.48 && moveId === null) {
@@ -1351,6 +1428,7 @@ canvas.addEventListener('pointerdown', (event) => {
 })
 
 canvas.addEventListener('pointermove', (event) => {
+  if (!gameplayInputAllowed()) return
   if (event.pointerType === 'touch') {
     if (event.pointerId === moveId) {
       let dx = event.clientX - moveOriginX
@@ -1394,13 +1472,38 @@ window.addEventListener('keydown', (event) => {
     event.stopImmediatePropagation()
     return
   }
+  if (get('settings-panel').style.display === 'flex') return
+  if (shopPanel.style.display === 'flex') {
+    if (event.code === 'KeyB') {
+      event.preventDefault()
+      if (!event.repeat) closeShop()
+    }
+    if (event.code === 'Tab') {
+      const controls = [...shopPanel.querySelectorAll<HTMLElement>('button, [tabindex="0"]')]
+      const first = controls[0]
+      const last = controls[controls.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last?.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first?.focus()
+      }
+    }
+    return
+  }
   if (event.code === settings.lockKey) {
     event.preventDefault()
     toggleMouseLock()
     return
   }
   if (event.code === 'Space' || event.code.startsWith('Arrow')) event.preventDefault()
-  keys.add(event.code)
+  if (event.code === 'Space') {
+    if (!event.repeat) requestJump()
+    return
+  }
+  if (event.repeat) return
+  if (gameplayInputAllowed()) keys.add(event.code)
   if (event.code === 'KeyB') shopPanel.style.display === 'flex' ? closeShop() : openShop()
   if (event.code === 'KeyR') reload()
   if (/^Digit[1-3]$/.test(event.code)) {
@@ -1409,7 +1512,8 @@ window.addEventListener('keydown', (event) => {
   }
 }, true)
 window.addEventListener('keyup', (event) => keys.delete(event.code))
-window.addEventListener('blur', () => { keys.clear(); move.x = 0; move.z = 0 })
+window.addEventListener('blur', resetGameplayInput)
+document.addEventListener('visibilitychange', () => { if (document.hidden) resetGameplayInput() })
 window.addEventListener('wheel', (event) => {
   if (
     !playing || paused || shopPanel.style.display === 'flex' ||
@@ -1489,7 +1593,9 @@ get('home-button').addEventListener('click', () => {
   paused = false
   restoreLockAfterPause = false
   phase = 'ready'
-  camera.position.set(playerStart.x, 1.7, playerStart.z)
+  playerJump.reset()
+  resetGameplayInput()
+  camera.position.set(playerStart.x, playerJump.height, playerStart.z)
   camera.rotation.set(0, 0, 0)
   overlay.style.display = 'flex'
   refreshHud()
@@ -1501,6 +1607,10 @@ roundButton.addEventListener('click', startRound)
 lockButton.addEventListener('click', toggleMouseLock)
 get('shop-button').addEventListener('click', openShop)
 get('close-shop').addEventListener('click', () => closeShop())
+get('shop-ready').addEventListener('click', () => {
+  if (phase === 'buy') startRound()
+  else closeShop()
+})
 get('resume-button').addEventListener('click', resumeGame)
 get('pause-shop-button').addEventListener('click', openShop)
 get('pause-shop-button').style.display = 'none'
@@ -1516,6 +1626,7 @@ const stopFiring = () => {
   }
 }
 function startFiring() {
+  if (!gameplayInputAllowed()) return
   shoot()
   const weaponId = inventory[selectedSlot]
   if (!weaponId || !weapons[weaponId].automatic) return
@@ -1531,19 +1642,22 @@ fireButton.addEventListener('pointercancel', stopFiring)
 fireButton.addEventListener('pointerleave', stopFiring)
 window.addEventListener('pointerup', stopFiring)
 window.addEventListener('blur', stopFiring)
-get('jump-button').addEventListener('pointerdown', (event) => {
+const jumpButton = get<HTMLButtonElement>('jump-button')
+jumpButton.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return
   event.preventDefault()
-  if (playing && phase === 'active' && onGround) {
-    jumpVelocity = 5.2
-    onGround = false
-  }
+  requestJump()
 })
+// Keyboard activation and assistive technology synthesize clicks without a pointer.
+jumpButton.addEventListener('click', (event) => { if (event.detail === 0) requestJump() })
+jumpButton.addEventListener('contextmenu', (event) => event.preventDefault())
 get('reload-button').addEventListener('pointerdown', (event) => { event.preventDefault(); reload() })
 
 let hudTime = 0
 scene.onBeforeRenderObservable.add(() => {
   const dt = Math.min(engine.getDeltaTime() / 1000, 0.05)
   if (playing && !paused && phase !== 'result' && phase !== 'ready') {
+    if (!gameplayInputAllowed()) resetGameplayInput()
     let mx = move.x
     let mz = move.z
     if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1
@@ -1562,19 +1676,8 @@ scene.onBeforeRenderObservable.add(() => {
     camera.position.x = Math.max(-23.8, Math.min(23.8, moved.x))
     camera.position.z = Math.max(-18.8, Math.min(18.8, moved.z))
 
-    if ((keys.has('Space') || keys.has('Spacebar')) && onGround && phase === 'active') {
-      jumpVelocity = 5.2
-      onGround = false
-    }
-    if (!onGround) {
-      jumpVelocity -= 15 * dt
-      camera.position.y += jumpVelocity * dt
-      if (camera.position.y <= 1.7) {
-        camera.position.y = 1.7
-        jumpVelocity = 0
-        onGround = true
-      }
-    }
+    playerJump.update(dt)
+    camera.position.y = playerJump.height
     if (phase === 'active') updateEnemies(dt)
     if (phase === 'buy') {
       buyTime -= dt
