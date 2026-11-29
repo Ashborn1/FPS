@@ -1,20 +1,22 @@
 export const settings = { sens: 1, invertY: false, fov: 75, lockKey: 'AltLeft' }
 
 const MOBILE_LAYOUT_KEY = 'fps-mobile-control-layout'
-type MobileControlId = 'fire-button' | 'jump-button' | 'reload-button'
+type MobileControlId = 'fire-button' | 'jump-button' | 'reload-button' | 'crouch-button'
 type MobileControlPlacement = { x: number; y: number; scale: number }
 type MobileControlLayout = Record<MobileControlId, MobileControlPlacement>
 
-const MOBILE_CONTROL_IDS: MobileControlId[] = ['fire-button', 'jump-button', 'reload-button']
+const MOBILE_CONTROL_IDS: MobileControlId[] = ['fire-button', 'jump-button', 'reload-button', 'crouch-button']
 const MOBILE_CONTROL_LABELS: Record<MobileControlId, string> = {
   'fire-button': 'FIRE',
   'jump-button': 'JUMP',
   'reload-button': 'RELOAD',
+  'crouch-button': 'CROUCH',
 }
 const MOBILE_CONTROL_SIZES: Record<MobileControlId, number> = {
   'fire-button': 94,
   'jump-button': 76,
   'reload-button': 58,
+  'crouch-button': 64,
 }
 
 function defaultMobileLayout(): MobileControlLayout {
@@ -22,6 +24,7 @@ function defaultMobileLayout(): MobileControlLayout {
     'fire-button': { x: 0.84, y: 0.88, scale: 1 },
     'jump-button': { x: 0.62, y: 0.89, scale: 1 },
     'reload-button': { x: 0.86, y: 0.75, scale: 1 },
+    'crouch-button': { x: 0.62, y: 0.69, scale: 1 },
   }
 }
 
@@ -136,7 +139,7 @@ export function initMenu(onChange: () => void) {
         <button id="lockKey" type="button" style="display:block;width:100%;margin-top:6px;padding:10px;border-radius:8px;border:1px solid #667;color:#fff;background:#252d38">Alt Left</button>
       </label>
       <button id="editMobileLayout" type="button">CUSTOMIZE TOUCH CONTROLS</button>
-      <p class="settings-note">Drag Fire, Jump, and Reload into place. Layout is saved on this device.</p>
+      <p class="settings-note">Drag Fire, Jump, Crouch, and Reload into place. Layout is saved on this device.</p>
       <button id="close" style="width:100%;padding:12px;font-size:16px;border-radius:8px;border:0;background:#3b82f6;color:#fff">Close</button>
     </div>`
   document.body.appendChild(panel)
@@ -202,6 +205,7 @@ export function initMenu(onChange: () => void) {
       'fire-button': { ...mobileLayout['fire-button'] },
       'jump-button': { ...mobileLayout['jump-button'] },
       'reload-button': { ...mobileLayout['reload-button'] },
+      'crouch-button': { ...mobileLayout['crouch-button'] },
     }
     const editor = document.createElement('div')
     editor.id = 'mobile-layout-editor'
@@ -321,6 +325,7 @@ export function initMenu(onChange: () => void) {
         'fire-button': { ...draft['fire-button'] },
         'jump-button': { ...draft['jump-button'] },
         'reload-button': { ...draft['reload-button'] },
+        'crouch-button': { ...draft['crouch-button'] },
       }
       try {
         localStorage.setItem(MOBILE_LAYOUT_KEY, JSON.stringify(mobileLayout))

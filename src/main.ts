@@ -4,6 +4,10 @@ import {
 } from '@babylonjs/core'
 import { settings, initMenu, applyMobileControlLayout } from './settings'
 import { PlayerJump } from './jump'
+import { PlayerStance } from './stance'
+import { createWorldDetails } from './world-details'
+import { weaponLook, weaponIcon } from './weapon-looks'
+import { createCombatEffects } from './combat-effects'
 
 document.body.style.cssText =
   'margin:0;overflow:hidden;background:#080d14;touch-action:none;user-select:none;-webkit-user-select:none'
@@ -78,6 +82,9 @@ const engine = new Engine(canvas, true, { preserveDrawingBuffer: false, stencil:
 const scene = new Scene(engine)
 scene.clearColor = new Color4(0.38, 0.53, 0.62, 1)
 scene.collisionsEnabled = false
+const combatEffects = createCombatEffects(scene)
+// Cap the drawing buffer on high-DPI phones; CSS still fills the screen.
+engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, isTouch ? 1.25 : 1.5))
 
 const hemi = new HemisphericLight('ambient', new Vector3(0, 1, 0), scene)
 hemi.intensity = 0.82
@@ -181,7 +188,11 @@ function addPerimeter() {
   makeBox('east perimeter', 25, 0, 1, 40, 4, wallMat)
 }
 
+let worldDetails: ReturnType<typeof createWorldDetails> | undefined
+
 function buildMap(mapId: MapId) {
+  worldDetails?.dispose()
+  combatEffects.clear()
   for (const mesh of mapMeshes) mesh.dispose()
   mapMeshes.length = 0
   colliders.length = 0
@@ -252,6 +263,7 @@ function buildMap(mapId: MapId) {
     makeBox('east relay trim', 18, 2.1, 10, 0.12, 0.16, trimMat, false)
   }
 
+  worldDetails = createWorldDetails(scene, mapId, mapMeshes)
   for (const x of [-2, 0, 2]) {
     makeBox(`spawn mark ${x}`, x, -17.5, 0.12, 3, 0.025, accentMat, false)
   }
@@ -287,17 +299,19 @@ ui.innerHTML = `
     <div class="pill" id="credits">$ 1200</div>
   </div>
   <div id="crosshair">+</div>
+  <div id="hit-marker" aria-hidden="true">×</div>
   <div id="damage-flash"></div><div id="damage-arrow"><b id="damage-value"></b></div>
   <canvas id="minimap" width="200" height="160" aria-label="Arena minimap"></canvas>
   <div id="banner">WASD move · Mouse look · Click to fire</div>
   <div id="bottom-left">
     <div class="pill" id="health">100 HP</div>
     <div class="pill" id="enemy-count">Enemies 0</div>
+    <div class="pill" id="stance" aria-live="polite">STANDING</div>
   </div>
   <div id="weapon-info">
     <div id="weapon-name">SIDEARM</div>
     <div id="ammo">12 / 48</div>
-    <div>R reload · 1-3 / wheel</div>
+    <div>R reload · Ctrl / C crouch · 1-3 / wheel</div>
   </div>
   <div id="slot-bar" role="group" aria-label="Weapon slots">
     <button class="slot-button" id="slot-1" type="button" aria-pressed="false">1 · EMPTY</button>
@@ -365,7 +379,7 @@ ui.innerHTML = `
         </section>
         <footer class="home-footer">
           <button class="deploy-button" id="play-button" type="button"><span>DEPLOY TO</span><b id="deploy-map-name">FOUNDRY</b><i aria-hidden="true">→</i></button>
-          <p>WASD MOVE <i>·</i> MOUSE AIM <i>·</i> <span>ESC</span> PAUSE</p>
+          <p>WASD MOVE <i>·</i> CTRL / C CROUCH <i>·</i> <span>ESC</span> PAUSE</p>
         </footer>
       </main>
     </div>
@@ -410,6 +424,7 @@ ui.innerHTML = `
   <div id="mobile-controls">
     <button id="fire-button" class="touch-button">FIRE</button>
     <button id="jump-button" class="touch-button">JUMP</button>
+    <button id="crouch-button" class="touch-button" aria-label="Toggle crouch" aria-pressed="false">CROUCH</button>
     <button id="reload-button" class="touch-button">R</button>
   </div>
   <div id="joystick-base"></div><div id="joystick-knob"></div>
@@ -596,7 +611,12 @@ let lastRoundWon = false
 let lastShotAt = 0
 let reloadUntil = 0
 const playerJump = new PlayerJump()
+const playerStance = new PlayerStance()
 let recoil = 0
+let muzzleFlashRemaining = 0
+let hitMarkerRemaining = 0
+let visualTime = 0
+let movementIntensity = 0
 let meleeSwingRemaining = 0
 let isMouseLocked = false
 let restoreLockAfterShop = false
@@ -646,10 +666,17 @@ refreshLockButton()
 
 const gunMat = material('gun finish', new Color3(0.075, 0.09, 0.105), 0.4)
 const gunMetalMat = material('gun metal', new Color3(0.2, 0.24, 0.26), 0.32)
-const gunPolymerMat = material('gun polymer', new Color3(0.14, 0.17, 0.16), 0.72)
-const gunAccentMat = material('gun sight accent', new Color3(0.13, 0.72, 0.58), 0.35)
+const gloveMat = material('player gloves', new Color3(.09, .13, .15))
+const sleeveMat = material('player sleeves', new Color3(.22, .32, .31))
+const muzzleMat = material('muzzle flame', new Color3(1, .7, .25))
+muzzleMat.emissiveColor.set(1, .65, .2)
+muzzleMat.disableLighting = true
 function createGunModel(weapon: Weapon): Mesh {
   const category = weapon.category
+  const look = weaponLook(weapon.id)
+  const finish = material(`weapon-${weapon.id}-finish`, Color3.FromHexString(look.finish), .45)
+  const accent = material(`weapon-${weapon.id}-inlay`, Color3.FromHexString(look.accent), .35)
+  accent.emissiveColor = accent.diffuseColor.scale(.18)
   const rootSize =
     category === 'PISTOL' ? { width: 0.13, height: 0.11, depth: 0.31 } :
     category === 'SHOTGUN' ? { width: 0.17, height: 0.15, depth: 0.48 } :
@@ -658,19 +685,27 @@ function createGunModel(weapon: Weapon): Mesh {
     { width: 0.16, height: 0.14, depth: 0.43 }
   const root = MeshBuilder.CreateBox(`weapon-${weapon.id}-receiver`, rootSize, scene)
   root.parent = camera
-  root.position.set(category === 'PISTOL' ? 0.31 : 0.34, -0.29, 0.68)
-  root.material = gunMat
+  root.position.set(category === 'PISTOL' ? .28 : .32, category === 'PISTOL' ? -.24 : -.27, .8)
+  root.material = finish
+  root.scaling.set(look.width, 1, look.length)
   root.isPickable = false
 
+  let muzzleZ = .4
   const part = (
     label: string, width: number, height: number, depth: number,
     x: number, y: number, z: number, mat: StandardMaterial,
   ) => {
-    const mesh = MeshBuilder.CreateBox(`weapon-${weapon.id}-${label}`, { width, height, depth }, scene)
+    const rounded = /barrel|suppressor|muzzle|scope/.test(label) && !label.includes('glass')
+    const mesh = rounded
+      ? MeshBuilder.CreateCylinder(`weapon-${weapon.id}-${label}`, { diameter: width, height: depth, tessellation: 12 }, scene)
+      : MeshBuilder.CreateBox(`weapon-${weapon.id}-${label}`, { width, height, depth }, scene)
+    if (rounded) mesh.rotation.x = Math.PI / 2
+    if (/barrel|suppressor|muzzle/.test(label)) muzzleZ = Math.max(muzzleZ, z + depth / 2)
     mesh.parent = root
     mesh.position.set(x, y, z)
     mesh.material = mat
     mesh.isPickable = false
+    return mesh
   }
   const variant = firearmIds.indexOf(weapon.id as FirearmId)
   if (category === 'PISTOL') {
@@ -678,15 +713,15 @@ function createGunModel(weapon: Weapon): Mesh {
     const compact = weapon.id === 'rapid-pistol'
     part('slide', heavy ? 0.15 : 0.135, 0.045, heavy ? 0.34 : compact ? 0.25 : 0.3, 0, 0.075, 0.015, gunMetalMat)
     part('barrel', heavy ? 0.075 : 0.06, 0.06, heavy ? 0.29 : 0.21, 0, 0.025, 0.25, gunMetalMat)
-    part('grip', 0.095, 0.2, 0.12, 0, -0.13, -0.045, gunPolymerMat)
+    part('grip', 0.095, 0.2, 0.12, 0, -0.13, -0.045, finish)
     part('magazine', 0.072, heavy ? 0.13 : 0.16, 0.085, 0, -0.25, -0.045, gunMetalMat)
-    part('sight', 0.055, 0.045, 0.07, 0, 0.115, -0.055, gunAccentMat)
+    part('sight', 0.055, 0.045, 0.07, 0, 0.115, -0.055, accent)
     if (weapon.id === 'burst-pistol') {
       part('upper-barrel', 0.045, 0.045, 0.17, 0.055, 0.025, 0.24, gunMetalMat)
-      part('selector', 0.04, 0.06, 0.06, 0.082, -0.015, -0.04, gunAccentMat)
+      part('selector', 0.04, 0.06, 0.06, 0.082, -0.015, -0.04, accent)
     } else if (weapon.id === 'long-pistol') {
       part('extended-barrel', 0.045, 0.045, 0.2, 0, 0.025, 0.44, gunMetalMat)
-      part('optic', 0.07, 0.065, 0.11, 0, 0.145, 0.015, gunPolymerMat)
+      part('optic', 0.07, 0.065, 0.11, 0, 0.145, 0.015, finish)
     } else if (weapon.id === 'quiet-pistol') {
       part('suppressor', 0.085, 0.085, 0.19, 0, 0.025, 0.45, gunMat)
     } else if (!compact && variant % 2 === 0) {
@@ -697,19 +732,19 @@ function createGunModel(weapon: Weapon): Mesh {
     const barrelLength = doubleBarrel ? 0.78 : 0.68
     part('barrel', 0.075, 0.075, barrelLength, 0, 0.015, 0.53, gunMetalMat)
     if (doubleBarrel) part('second-barrel', 0.065, 0.065, 0.7, 0.085, 0.015, 0.51, gunMetalMat)
-    part('pump', 0.19, 0.12, 0.3, 0, -0.025, 0.36, gunPolymerMat)
-    part('stock', 0.14, 0.14, 0.36, 0, -0.015, -0.41, gunPolymerMat)
+    part('pump', 0.19, 0.12, 0.3, 0, -0.025, 0.36, finish)
+    part('stock', 0.14, 0.14, 0.36, 0, -0.015, -0.41, finish)
     part('shell-tube', 0.055, 0.055, 0.56, -0.075, -0.08, 0.48, gunMetalMat)
-    part('front-sight', 0.04, 0.06, 0.045, 0, 0.08, 0.86, gunAccentMat)
-    part('shell-detail', 0.06, 0.06, 0.08, 0.105, -0.09, 0.07, gunAccentMat)
+    part('front-sight', 0.04, 0.06, 0.045, 0, 0.08, 0.86, accent)
+    part('shell-detail', 0.06, 0.06, 0.08, 0.105, -0.09, 0.07, accent)
   } else if (category === 'LMG') {
     const drum = weapon.id === 'drum-lmg'
     part('barrel', 0.075, 0.075, drum ? 0.82 : 0.72, 0, 0.015, 0.62, gunMetalMat)
-    part('handguard', 0.21, 0.14, 0.47, 0, -0.005, 0.32, gunPolymerMat)
-    part('stock', 0.16, 0.16, drum ? 0.33 : 0.42, 0, -0.015, -0.47, gunPolymerMat)
+    part('handguard', 0.21, 0.14, 0.47, 0, -0.005, 0.32, finish)
+    part('stock', 0.16, 0.16, drum ? 0.33 : 0.42, 0, -0.015, -0.47, finish)
     part('box-magazine', drum ? 0.25 : 0.18, drum ? 0.24 : 0.31, drum ? 0.23 : 0.2, 0, -0.22, 0.055, gunMetalMat)
     part('belt-cover', 0.17, 0.09, 0.3, 0, 0.105, -0.02, gunMetalMat)
-    part('optic', 0.1, 0.1, 0.17, 0, 0.15, -0.13, gunPolymerMat)
+    part('optic', 0.1, 0.1, 0.17, 0, 0.15, -0.13, finish)
     part('bipod-left', 0.035, 0.25, 0.045, -0.11, -0.19, 0.47, gunMetalMat)
     part('bipod-right', 0.035, 0.25, 0.045, 0.11, -0.19, 0.47, gunMetalMat)
   } else {
@@ -718,18 +753,18 @@ function createGunModel(weapon: Weapon): Mesh {
     const shortBarrel = isSmg || weapon.id === 'bullpup-rifle'
     const barrelLength = isSmg ? 0.36 : longRifle ? 0.83 : shortBarrel ? 0.56 : 0.67
     part('barrel', 0.065, 0.065, barrelLength, 0, 0.015, 0.48, gunMetalMat)
-    part('handguard', isSmg ? 0.17 : 0.19, 0.12, isSmg ? 0.33 : 0.44, 0, -0.005, 0.28, gunPolymerMat)
-    part('stock', 0.13, 0.14, isSmg ? 0.22 : 0.37, 0, -0.005, isSmg ? -0.34 : -0.4, gunPolymerMat)
-    part('magazine', 0.105, isSmg ? 0.23 : 0.27, 0.14, 0, -0.2, 0.03, gunMetalMat)
+    part('handguard', isSmg ? 0.17 : 0.19, 0.12, isSmg ? 0.33 : 0.44, 0, -0.005, 0.28, finish)
+    part('stock', 0.13, 0.14, isSmg ? 0.22 : 0.37, 0, -0.005, isSmg ? -0.34 : -0.4, finish)
+    if (weapon.id !== 'bullpup-rifle') part('magazine', 0.105, isSmg ? 0.23 : 0.27, 0.14, 0, -0.2, 0.03, gunMetalMat)
     if (weapon.id === 'marksman-rifle' || weapon.id === 'scout-rifle' || weapon.id === 'northstar-rifle') {
-      part('scope', 0.09, 0.12, 0.25, 0, 0.17, -0.08, gunPolymerMat)
-      part('scope-glass', 0.07, 0.075, 0.025, 0, 0.17, 0.057, gunAccentMat)
+      part('scope', 0.09, 0.12, 0.25, 0, 0.17, -0.08, finish)
+      part('scope-glass', 0.07, 0.075, 0.025, 0, 0.17, 0.057, accent)
     } else if (weapon.id === 'bullpup-rifle') {
       part('rear-magazine', 0.11, 0.25, 0.14, 0, -0.19, -0.18, gunMetalMat)
-      part('optic', 0.08, 0.09, 0.13, 0, 0.145, -0.06, gunPolymerMat)
+      part('optic', 0.08, 0.09, 0.13, 0, 0.145, -0.06, finish)
     } else {
-      part('optic', variant % 2 === 0 ? 0.09 : 0.07, 0.08, 0.13, 0, 0.14, -0.08, gunPolymerMat)
-      part('sight-glass', 0.045, 0.05, 0.025, 0, 0.14, -0.005, gunAccentMat)
+      part('optic', variant % 2 === 0 ? 0.09 : 0.07, 0.08, 0.13, 0, 0.14, -0.08, finish)
+      part('sight-glass', 0.045, 0.05, 0.025, 0, 0.14, -0.005, accent)
     }
     if (isSmg && weapon.id === 'compact-smg') {
       part('suppressor', 0.085, 0.085, 0.19, 0, 0.015, 0.82, gunMat)
@@ -737,6 +772,61 @@ function createGunModel(weapon: Weapon): Mesh {
       part('muzzle-brake', 0.11, 0.09, 0.12, 0, 0.015, 0.72, gunMetalMat)
     }
   }
+  // Shared mechanical detail, with an identifying feature on every model.
+  part('ejection-port', .012, .045, .1, rootSize.width / 2 + .006, .015, .02, gunMat)
+  part('bolt', .025, .02, .045, rootSize.width / 2 + .015, .02, -.04, gunMetalMat)
+  part('serial-inlay', .012, .016, .075, -rootSize.width / 2 - .006, 0, -.04, accent)
+  for (let k = 0; k < 4; k++) {
+    part('receiver-groove', .012, .036, .01, rootSize.width / 2 + .007, .045, -.1 + k * .026, gunMat)
+  }
+  if (look.feature === 'carry-handle') {
+    part('carry-left', .025, .1, .025, -.055, .16, -.12, gunMetalMat)
+    part('carry-right', .025, .1, .025, -.055, .16, .12, gunMetalMat)
+    part('carry-top', .03, .025, .27, -.055, .21, 0, finish)
+  } else if (look.feature === 'compensator') {
+    part('ported-compensator', .115, .09, .12, 0, .025, muzzleZ + .03, finish)
+  } else if (look.feature === 'drum') {
+    const drum = MeshBuilder.CreateCylinder(`weapon-${weapon.id}-round-drum`, { diameter: .3, height: .22, tessellation: 16 }, scene)
+    drum.parent = root; drum.position.set(0, -.2, .04); drum.rotation.z = Math.PI / 2
+    drum.material = finish; drum.isPickable = false
+    part('drum-hub', .24, .06, .06, 0, -.2, .04, accent)
+  } else if (look.feature === 'shells') {
+    for (let k = 0; k < 4; k++) part('shell-carrier', .035, .11, .035, .1, 0, -.13 + k * .055, accent)
+  } else if (look.feature === 'skeleton') {
+    part('stock-strut', .025, .025, .35, -.07, .07, -.37, gunMetalMat)
+    part('stock-pad', .1, .2, .04, 0, -.03, -.54, finish)
+  }
+  // Fingerless gloves and sleeves make the view model feel held rather than floating.
+  part('trigger-glove', .12, .12, .15, .055, -.15, -.08, gloveMat)
+  const sleeve = part('trigger-sleeve', .105, .11, .32, .1, -.22, -.27, sleeveMat)
+  sleeve.rotation.x = -.28
+  if (category !== 'PISTOL') {
+    part('support-glove', .13, .1, .15, -.075, -.09, .3, gloveMat)
+    const support = part('support-sleeve', .11, .11, .36, -.1, -.2, .17, sleeveMat)
+    support.rotation.x = -.5
+  }
+  const flash = MeshBuilder.CreateSphere(`weapon-${weapon.id}-muzzle-flash`, { diameter: .12, segments: 6 }, scene)
+  flash.parent = root; flash.position.set(0, .025, muzzleZ + .06); flash.scaling.set(1, 1, 2.5)
+  flash.material = muzzleMat; flash.isPickable = false; flash.setEnabled(false)
+  // Merge fixed accessories by finish; only the equipped view model is drawn.
+  const groups = new Map<StandardMaterial, Mesh[]>()
+  for (const child of root.getChildMeshes(true)) {
+    if (!(child instanceof Mesh) || child === flash) continue
+    const material = child.material as StandardMaterial
+    const list = groups.get(material) ?? []
+    list.push(child)
+    groups.set(material, list)
+  }
+  for (const [material, parts] of groups) {
+    for (const child of parts) child.computeWorldMatrix(true)
+    const merged = Mesh.MergeMeshes(parts, true, true)
+    if (merged) {
+      merged.name = `weapon-${weapon.id}-detail-${material.name}`
+      merged.setParent(root)
+      merged.isPickable = false
+    }
+  }
+  root.metadata = { flash, look: look.feature, muzzleZ, restY: root.position.y }
   return root
 }
 const gunModels = firearmIds.reduce((models, id) => {
@@ -761,7 +851,8 @@ function updateGun() {
   const isMelee = weaponId === 'melee'
   for (const id of firearmIds) {
     gunModels[id].setEnabled(id === weaponId)
-    gunModels[id].position.z = 0.68
+    gunModels[id].position.z = .8
+    gunModels[id].metadata.flash.setEnabled(false)
   }
   knifeBlade.setEnabled(isMelee)
   knifeGrip.setEnabled(isMelee)
@@ -792,6 +883,9 @@ function refreshHud() {
     phase === 'active' ? 'LIVE' :
     phase === 'result' ? `${lastRoundWon ? 'WON' : 'LOST'} · ${Math.ceil(resultTime)}s` : 'READY'
   creditsLabel.textContent = `$ ${credits}`
+  get('stance').textContent = playerStance.active ? 'CROUCHED' : 'STANDING'
+  get('stance').classList.toggle('is-crouched', playerStance.active)
+  get('crouch-button').setAttribute('aria-pressed', String(playerStance.active))
   healthLabel.textContent = `${Math.max(0, Math.ceil(health))} HP`
   healthLabel.style.color = health <= 30 ? '#ff7777' : '#8ee4d2'
   enemyCountLabel.textContent = `Enemies ${enemies.filter((enemy) => enemy.alive).length}`
@@ -868,18 +962,6 @@ function resumeGame() {
   restoreLockAfterPause = false
 }
 
-function weaponSilhouette(category: WeaponCategory) {
-  const paths: Record<WeaponCategory, string> = {
-    PISTOL: 'M35 19h78v7h9v8H83l-5 25H61l5-25H42l-7-7z M46 15h57v4H46z',
-    RIFLE: 'M9 28l23 2 6-9h57v-7h20v7h15v5h39v5h-39v7H93l-5 22H73l6-22H61l-4 15H46l3-17-17-1-23 11z M78 16h18v5H78z',
-    SMG: 'M20 26h26v-7h57v5h25v5h27v6h-38v8H92l-3 19H75l2-20H64l-5 13H47l4-18-31 8z',
-    SHOTGUN: 'M8 31l27-4h47v-5h82v6H97v5h59v8H85l-8 13H65l5-15H42L8 50z',
-    LMG: 'M7 30l30-3 8-7h67v5h54v7h-52v10H96v15H65V42H53l-5 14H36l3-20L7 47z M62 15h38v5H62z M136 33l13 27h-5l-15-27z',
-    MELEE: 'M20 40l45-8L151 17l-48 30-38-6-40 10z',
-  }
-  return `<svg class="weapon-silhouette" viewBox="0 0 180 72" aria-hidden="true"><path fill="currentColor" d="${paths[category]}"/></svg>`
-}
-
 function refreshShop(focusItem?: string) {
   shopItems.replaceChildren()
   const categories: { id: Exclude<WeaponCategory, 'MELEE'>; label: string; slot: string }[] = [
@@ -906,7 +988,7 @@ function refreshShop(focusItem?: string) {
       button.setAttribute('aria-label', `${weapon.name}, ${equipped ? 'equipped' : weapon.cost === 0 ? 'free' : `${weapon.cost} credits`}${!equipped && !affordable ? ', insufficient credits' : ''}`)
       button.setAttribute('aria-disabled', String(!equipped && !affordable))
       button.setAttribute('aria-pressed', String(equipped))
-      button.innerHTML = `<span class="buy-card-top"><span>${weapon.cost === 0 ? 'FREE' : `$ ${weapon.cost.toLocaleString()}`}</span><span class="buy-card-state">${equipped ? '✓ OWNED' : !affordable ? 'LOCKED' : 'BUY +'}</span></span>${weaponSilhouette(weapon.category)}<strong>${weapon.name}</strong>`
+      button.innerHTML = `<span class="buy-card-top"><span>${weapon.cost === 0 ? 'FREE' : `$ ${weapon.cost.toLocaleString()}`}</span><span class="buy-card-state">${equipped ? '✓ OWNED' : !affordable ? 'LOCKED' : 'BUY +'}</span></span>${weaponIcon(weapon.id)}<strong>${weapon.name}</strong>`
       const inspect = () => {
         get('shop-intel').textContent = `${weapon.name} / ${weapon.headDamage} HEAD · ${weapon.bodyDamage} BODY${weapon.pellets && weapon.pellets > 1 ? ` × ${weapon.pellets} PELLETS` : ''} · ${weapon.magazine} ROUNDS · ${weapon.automatic ? 'AUTO' : 'SEMI'}`
       }
@@ -992,9 +1074,9 @@ const random = (min: number, max: number) => min + Math.random() * (max - min)
 function createEnemyModel(id: number, variant: number) {
   const palette = enemyPalette[variant]
   const root = MeshBuilder.CreateBox(`enemy-${id}`, { width: 0.56, height: 0.76, depth: 0.34 }, scene)
-  root.position.set(0, 0.18, 0)
+  root.position.set(0, 0, 0)
   root.material = palette.uniform
-  root.metadata = { enemyId: id }
+  root.metadata = { enemyId: id, walkPhase: id * 1.7 }
 
   const part = (
     name: string, shape: 'box' | 'sphere' | 'cylinder',
@@ -1012,7 +1094,7 @@ function createEnemyModel(id: number, variant: number) {
     mesh.position.copyFrom(position)
     if (scaling) mesh.scaling.copyFrom(scaling)
     mesh.material = mat
-    mesh.metadata = { enemyId: id }
+    mesh.metadata = { enemyId: id, headshot: position.y > .6 }
     return mesh
   }
 
@@ -1024,10 +1106,36 @@ function createEnemyModel(id: number, variant: number) {
   part('chest plate', 'box', { width: 0.39, height: 0.27, depth: 0.08 }, new Vector3(0, 0.27, -0.19), palette.armor)
   part('chest mark', 'box', { width: 0.19, height: 0.055, depth: 0.025 }, new Vector3(0, 0.28, -0.245), palette.accent)
   part('belt', 'box', { width: 0.49, height: 0.1, depth: 0.38 }, new Vector3(0, -0.2, 0), darkGearMat)
-  part('left leg', 'box', { width: 0.2, height: 0.43, depth: 0.27 }, new Vector3(-0.15, -0.49, 0), palette.uniform)
-  part('right leg', 'box', { width: 0.2, height: 0.43, depth: 0.27 }, new Vector3(0.15, -0.49, 0), palette.uniform)
-  part('left boot', 'box', { width: 0.23, height: 0.12, depth: 0.34 }, new Vector3(-0.15, -0.75, -0.035), darkGearMat)
-  part('right boot', 'box', { width: 0.23, height: 0.12, depth: 0.34 }, new Vector3(0.15, -0.75, -0.035), darkGearMat)
+  const legs: Mesh[] = []
+  for (const side of [-1, 1]) {
+    const hip = new Mesh(`enemy-${id}-hip-${side}`, scene)
+    hip.parent = root; hip.position.set(side * .15, -.25, 0)
+    const leg = part(`leg-${side}`, 'box', { width: .2, height: .43, depth: .27 }, Vector3.Zero(), palette.uniform)
+    leg.parent = hip; leg.position.y = -.23
+    const boot = part(`boot-${side}`, 'box', { width: .23, height: .12, depth: .34 }, Vector3.Zero(), darkGearMat)
+    boot.parent = hip; boot.position.set(0, -.5, -.035)
+    const knee = part(`knee-pad-${side}`, 'box', { width: .15, height: .15, depth: .05 }, Vector3.Zero(), palette.armor)
+    knee.parent = hip; knee.position.set(0, -.27, -.15)
+    legs.push(hip)
+    part(`vest-strap-${side}`, 'box', { width: .055, height: .47, depth: .045 }, new Vector3(side * .17, .15, -.218), darkGearMat)
+    part(`ammo-pouch-${side}`, 'box', { width: .12, height: .16, depth: .095 }, new Vector3(side * .16, -.08, -.23), palette.armor)
+    part(`glove-${side}`, 'box', { width: .16, height: .13, depth: .15 }, new Vector3(side * .34, -.05, -.22), darkGearMat)
+  }
+  part('neck-gaiter', 'cylinder', { width: .22, height: .15, depth: .22 }, new Vector3(0, .52, 0), darkGearMat)
+  part('radio', 'box', { width: .1, height: .16, depth: .07 }, new Vector3(.22, .34, -.24), darkGearMat)
+  part('radio-led', 'box', { width: .035, height: .02, depth: .015 }, new Vector3(.22, .38, -.282), palette.accent)
+  part('holster', 'box', { width: .12, height: .2, depth: .2 }, new Vector3(.33, -.3, .025), darkGearMat)
+  const rifle = part('held-rifle', 'box', { width: .12, height: .12, depth: .6 }, new Vector3(.12, .06, -.4), darkGearMat)
+  rifle.rotation.z = -.12
+  part('rifle-magazine', 'box', { width: .085, height: .18, depth: .12 }, new Vector3(.12, -.08, -.4), palette.armor)
+  part('rifle-barrel', 'box', { width: .045, height: .045, depth: .25 }, new Vector3(.12, .085, -.8), darkGearMat)
+  part('rifle-optic', 'box', { width: .07, height: .065, depth: .12 }, new Vector3(.12, .15, -.38), palette.accent)
+  const flash = MeshBuilder.CreateSphere(`enemy-${id}-muzzle-flash`, { diameter: .12, segments: 6 }, scene)
+  flash.parent = root; flash.position.set(.12, .085, -.96); flash.scaling.z = 2.5
+  flash.material = muzzleMat; flash.isPickable = false; flash.setEnabled(false)
+  root.metadata.legs = legs
+  root.metadata.flash = flash
+  root.metadata.flashTime = 0
 
   if ([0, 3, 6, 8].includes(variant)) {
     part('backpack', 'box', { width: variant === 6 ? 0.46 : 0.34, height: variant === 3 ? 0.48 : 0.38, depth: 0.19 }, new Vector3(0, 0.15, 0.23), darkGearMat)
@@ -1045,11 +1153,29 @@ function createEnemyModel(id: number, variant: number) {
     part('helmet crest', 'box', { width: 0.1, height: 0.17, depth: 0.3 }, new Vector3(0, 0.9, 0), palette.accent)
   } else if (variant === 4 || variant === 9) {
     part('helmet brim', 'box', { width: 0.54, height: 0.07, depth: 0.37 }, new Vector3(0, 0.73, -0.025), palette.armor)
-  } else {
-    part('helmet shell', 'sphere', { width: 0.42, height: 0.34, depth: 0.38 }, new Vector3(0, 0.76, 0), palette.armor, new Vector3(0.42, 0.32, 0.38))
   }
+  part('helmet shell', 'sphere', { width: 0.42, height: 0.34, depth: 0.38 }, new Vector3(0, 0.76, 0), palette.armor, new Vector3(0.42, 0.32, 0.38))
   part('visor', 'box', { width: variant === 5 ? 0.46 : 0.35, height: 0.09, depth: 0.045 }, new Vector3(0, 0.73, -0.19), palette.accent)
 
+  // Keep animated hips separate; batch rigid equipment without losing headshot metadata.
+  const batches = new Map<string, Mesh[]>()
+  for (const child of root.getChildMeshes(true)) {
+    if (!(child instanceof Mesh) || child === flash || !child.getTotalVertices()) continue
+    const key = `${child.material!.uniqueId}-${child.metadata?.headshot === true}`
+    const group = batches.get(key) ?? []
+    group.push(child)
+    batches.set(key, group)
+  }
+  for (const parts of batches.values()) {
+    const headshot = parts[0]!.metadata?.headshot === true
+    for (const child of parts) child.computeWorldMatrix(true)
+    const merged = Mesh.MergeMeshes(parts, true, true)
+    if (merged) {
+      merged.name = `enemy-${id}-${headshot ? 'helmet' : 'equipment'}-batch`
+      merged.parent = root
+      merged.metadata = { enemyId: id, headshot }
+    }
+  }
   return root
 }
 
@@ -1137,9 +1263,9 @@ function spawnEnemies() {
     const variant = (roundNumber + i - 1) % enemyPalette.length
     const root = createEnemyModel(id, variant)
     root.position.set(positions[i % positions.length], 0.8, 13 + Math.floor(i / positions.length) * 3)
-    const head = MeshBuilder.CreateSphere(`enemy-head-${id}`, { diameter: 0.44 }, scene)
+    const head = MeshBuilder.CreateSphere(`enemy-head-${id}`, { diameter: 0.34, segments: 12 }, scene)
     head.parent = root
-    head.position.y = 0.78
+    head.position.y = 0.69
     head.material = headMaterials[variant]
     head.metadata = { enemyId: id, headshot: true }
     enemies.push({ id, root, head, health: 100, cooldown: random(0.7, 1.7), alive: true })
@@ -1151,8 +1277,12 @@ function beginBuyPhase() {
   playing = true
   paused = false
   buyTime = 15
+  muzzleFlashRemaining = 0
+  hitMarkerRemaining = 0
+  combatEffects.clear()
   health = 100
   playerJump.reset()
+  playerStance.reset()
   resetGameplayInput()
   camera.position.set(playerStart.x, playerJump.height, playerStart.z)
   camera.rotation.x = 0
@@ -1221,6 +1351,8 @@ function applyWeaponHit(mesh: AbstractMesh, point: Vector3 | null, weapon: Weapo
   const distance = point ? Vector3.Distance(origin, point) : Vector3.Distance(origin, enemy.root.position)
   const damage = damageAtDistance(weapon, headshot, distance)
   enemy.health -= damage
+  hitMarkerRemaining = .16
+  get('hit-marker').classList.toggle('is-headshot', headshot)
   if (enemy.health <= 0) {
     enemy.alive = false
     enemy.root.setEnabled(false)
@@ -1242,8 +1374,7 @@ function makeBulletRay(weapon: Weapon, pelletIndex = 0) {
     keys.has('KeyW') || keys.has('KeyA') || keys.has('KeyS') || keys.has('KeyD')
   const heat = spreadHeat[weapon.id]
   const spread =
-    weapon.baseSpread +
-    (moving ? weapon.moveSpread : 0) +
+    (weapon.baseSpread + (moving ? weapon.moveSpread : 0)) * (playerStance.active && playerJump.grounded ? 0.72 : 1) +
     (playerJump.grounded ? 0 : weapon.airSpread) +
     heat
   const angle = random(0, Math.PI * 2)
@@ -1259,7 +1390,7 @@ function makeBulletRay(weapon: Weapon, pelletIndex = 0) {
 }
 
 function shoot() {
-  if (!playing || paused || phase !== 'active') return
+  if (!gameplayInputAllowed() || phase !== 'active') return
   const weaponId = inventory[selectedSlot]
   if (!weaponId) {
     setBanner('PRIMARY SLOT EMPTY · BUY A WEAPON IN THE SHOP')
@@ -1288,7 +1419,8 @@ function shoot() {
     return
   }
   clip.magazine--
-  gunModels[weaponId].position.z = 0.57
+  muzzleFlashRemaining = .055
+  gunModels[weaponId].position.z = .69
   for (let pellet = 0; pellet < (weapon.pellets ?? 1); pellet++) {
     const ray = makeBulletRay(weapon, pellet)
     const hit = scene.pickWithRay(ray, (mesh) => mesh.isPickable)
@@ -1303,7 +1435,10 @@ function shoot() {
       )
     }
     const mesh = hit?.pickedMesh
-    if (hit?.hit && mesh) applyWeaponHit(mesh, hit.pickedPoint, weapon, ray.origin)
+    if (hit?.hit && mesh) {
+      if (hit.pickedPoint && pellet === 0) combatEffects.impact(hit.pickedPoint, hit.getNormal(true), mesh.metadata?.mapBlock === true)
+      applyWeaponHit(mesh, hit.pickedPoint, weapon, ray.origin)
+    }
   }
 }
 
@@ -1322,6 +1457,8 @@ function updateEnemies(dt: number) {
     const dx = camera.position.x - enemy.root.position.x
     const dz = camera.position.z - enemy.root.position.z
     const distance = Math.hypot(dx, dz)
+    const oldX = enemy.root.position.x
+    const oldZ = enemy.root.position.z
     if (distance > 8.5) {
       const speed = 1.75 + Math.min(roundNumber * 0.06, 0.5)
       const moved = moveOnMap(
@@ -1331,9 +1468,21 @@ function updateEnemies(dt: number) {
       enemy.root.position.x = moved.x
       enemy.root.position.z = moved.z
     }
-    enemy.root.rotation.y = Math.atan2(dx, dz)
+    // Characters are modeled facing -Z, so turn the front of the rig toward the player.
+    enemy.root.rotation.y = Math.atan2(-dx, -dz)
+    const rig = enemy.root.metadata
+    const walking = Math.hypot(enemy.root.position.x - oldX, enemy.root.position.z - oldZ) > .001
+    rig.walkPhase += dt * (walking ? 8 : 2)
+    const stride = walking ? Math.sin(rig.walkPhase) * .42 : 0
+    rig.legs[0].rotation.x = stride
+    rig.legs[1].rotation.x = -stride
+    enemy.root.position.y = .8 + Math.sin(rig.walkPhase * 2) * (walking ? .018 : .006)
+    rig.flashTime = Math.max(0, rig.flashTime - dt)
+    rig.flash.setEnabled(rig.flashTime > 0)
     enemy.cooldown -= dt
     if (distance < 22 && enemy.cooldown <= 0 && canEnemySeePlayer(enemy, distance)) {
+      rig.flashTime = .08
+      rig.flash.setEnabled(true)
       const damage = random(7, 12)
       const shotOrigin = enemy.root.position.add(new Vector3(0, 0.45, 0))
       const shotTarget = camera.position.add(new Vector3(0, -0.25, 0))
@@ -1363,6 +1512,7 @@ let moveOriginY = 0
 let lastLookX = 0
 let lastLookY = 0
 let fireInterval: number | undefined
+let firePointerId: number | null = null
 
 function gameplayInputAllowed() {
   return playing && !paused && (phase === 'buy' || phase === 'active') &&
@@ -1376,6 +1526,7 @@ function requestJump() {
 
 function resetGameplayInput() {
   keys.clear()
+  playerStance.toggled = false
   move.x = 0
   move.z = 0
   moveId = null
@@ -1421,7 +1572,7 @@ canvas.addEventListener('pointerdown', (event) => {
       lastLookY = event.clientY
     }
   } else if (document.pointerLockElement === canvas) {
-    if (event.button === 0) startFiring()
+    if (event.button === 0) startFiring(event.pointerId)
   } else if (playing) {
     requestMouseLock()
   }
@@ -1497,6 +1648,12 @@ window.addEventListener('keydown', (event) => {
     toggleMouseLock()
     return
   }
+  if (event.code === 'KeyC' && gameplayInputAllowed()) {
+    event.preventDefault()
+    if (!event.repeat) playerStance.toggle(true)
+    return
+  }
+  if ((event.code === 'ControlLeft' || event.code === 'ControlRight') && gameplayInputAllowed()) event.preventDefault()
   if (event.code === 'Space' || event.code.startsWith('Arrow')) event.preventDefault()
   if (event.code === 'Space') {
     if (!event.repeat) requestJump()
@@ -1594,6 +1751,7 @@ get('home-button').addEventListener('click', () => {
   restoreLockAfterPause = false
   phase = 'ready'
   playerJump.reset()
+  playerStance.reset()
   resetGameplayInput()
   camera.position.set(playerStart.x, playerJump.height, playerStart.z)
   camera.rotation.set(0, 0, 0)
@@ -1620,27 +1778,32 @@ shopPanel.addEventListener('pointerdown', (event) => {
 
 const fireButton = get<HTMLButtonElement>('fire-button')
 const stopFiring = () => {
+  firePointerId = null
   if (fireInterval !== undefined) {
     clearInterval(fireInterval)
     fireInterval = undefined
   }
 }
-function startFiring() {
+function startFiring(pointerId: number) {
   if (!gameplayInputAllowed()) return
+  stopFiring()
+  firePointerId = pointerId
   shoot()
   const weaponId = inventory[selectedSlot]
   if (!weaponId || !weapons[weaponId].automatic) return
-  stopFiring()
   fireInterval = window.setInterval(shoot, 25)
 }
 fireButton.addEventListener('pointerdown', (event) => {
   event.preventDefault()
-  startFiring()
+  startFiring(event.pointerId)
+  if (event.isTrusted) fireButton.setPointerCapture(event.pointerId)
 })
-fireButton.addEventListener('pointerup', stopFiring)
-fireButton.addEventListener('pointercancel', stopFiring)
-fireButton.addEventListener('pointerleave', stopFiring)
-window.addEventListener('pointerup', stopFiring)
+const releaseFirePointer = (event: PointerEvent) => {
+  if (event.pointerId === firePointerId) stopFiring()
+}
+fireButton.addEventListener('lostpointercapture', releaseFirePointer)
+window.addEventListener('pointerup', releaseFirePointer)
+window.addEventListener('pointercancel', releaseFirePointer)
 window.addEventListener('blur', stopFiring)
 const jumpButton = get<HTMLButtonElement>('jump-button')
 jumpButton.addEventListener('pointerdown', (event) => {
@@ -1651,11 +1814,24 @@ jumpButton.addEventListener('pointerdown', (event) => {
 // Keyboard activation and assistive technology synthesize clicks without a pointer.
 jumpButton.addEventListener('click', (event) => { if (event.detail === 0) requestJump() })
 jumpButton.addEventListener('contextmenu', (event) => event.preventDefault())
+const crouchButton = get<HTMLButtonElement>('crouch-button')
+crouchButton.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return
+  event.preventDefault()
+  playerStance.toggle(gameplayInputAllowed())
+})
+crouchButton.addEventListener('click', (event) => {
+  if (event.detail === 0) playerStance.toggle(gameplayInputAllowed())
+})
+crouchButton.addEventListener('contextmenu', (event) => event.preventDefault())
 get('reload-button').addEventListener('pointerdown', (event) => { event.preventDefault(); reload() })
 
 let hudTime = 0
 scene.onBeforeRenderObservable.add(() => {
   const dt = Math.min(engine.getDeltaTime() / 1000, 0.05)
+  if (!paused) visualTime += dt
+  movementIntensity = 0
+  if (!paused && !document.hidden) worldDetails?.update(dt)
   if (playing && !paused && phase !== 'result' && phase !== 'ready') {
     if (!gameplayInputAllowed()) resetGameplayInput()
     let mx = move.x
@@ -1666,18 +1842,20 @@ scene.onBeforeRenderObservable.add(() => {
     if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1
     const length = Math.hypot(mx, mz)
     if (length > 1) { mx /= length; mz /= length }
-    const sprinting = keys.has('ShiftLeft') || keys.has('ShiftRight')
-    const speed = sprinting ? 8.2 : 5.7
+    playerStance.update(dt, keys.has('ControlLeft') || keys.has('ControlRight'), gameplayInputAllowed())
+    const sprinting = !playerStance.active && (keys.has('ShiftLeft') || keys.has('ShiftRight'))
+    const speed = (sprinting ? 8.2 : 5.7) * playerStance.speedMultiplier
     const sin = Math.sin(camera.rotation.y)
     const cos = Math.cos(camera.rotation.y)
     const dx = (sin * mz + cos * mx) * speed * dt
     const dz = (cos * mz - sin * mx) * speed * dt
+    movementIntensity = Math.min(1, length) * (playerStance.active ? .5 : 1)
     const moved = moveOnMap(camera.position.x, camera.position.z, dx, dz, 0.38)
     camera.position.x = Math.max(-23.8, Math.min(23.8, moved.x))
     camera.position.z = Math.max(-18.8, Math.min(18.8, moved.z))
 
     playerJump.update(dt)
-    camera.position.y = playerJump.height
+    camera.position.y = playerJump.height - playerStance.eyeOffset
     if (phase === 'active') updateEnemies(dt)
     if (phase === 'buy') {
       buyTime -= dt
@@ -1706,9 +1884,19 @@ scene.onBeforeRenderObservable.add(() => {
     }
   }
   recoil = Math.max(0, recoil - dt * 12)
+  muzzleFlashRemaining = Math.max(0, muzzleFlashRemaining - dt)
+  if (!paused) combatEffects.update(dt)
+  hitMarkerRemaining = Math.max(0, hitMarkerRemaining - dt)
+  get('hit-marker').style.opacity = hitMarkerRemaining > 0 && phase === 'active' ? '1' : '0'
   const equippedWeapon = inventory[selectedSlot]
   if (equippedWeapon && equippedWeapon !== 'melee') {
-    gunModels[equippedWeapon].position.z = 0.68 - recoil * 0.11
+    const model = gunModels[equippedWeapon]
+    const reloading = reloadUntil > performance.now()
+    model.position.z = .8 - recoil * .11
+    model.position.y = model.metadata.restY + Math.sin(visualTime * 9) * .008 * movementIntensity - (reloading ? .08 : 0)
+    model.rotation.x = -recoil * .075 + (reloading ? -.3 : 0)
+    model.rotation.z = Math.sin(visualTime * 4.5) * .013 * movementIntensity + (reloading ? -.23 : 0)
+    model.metadata.flash.setEnabled(muzzleFlashRemaining > 0 && !reloading && playing && phase === 'active')
   }
   if (meleeSwingRemaining > 0) {
     meleeSwingRemaining = Math.max(0, meleeSwingRemaining - dt)

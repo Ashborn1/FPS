@@ -1699,3 +1699,45 @@ body > button:hover {
     right: calc(188px + env(safe-area-inset-right));
   }
 }
+
+/* Stance is distinct from jump height and is visible on every input type. */
+#game-hud #stance {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  padding: 5px 8px;
+  font-size: 8px;
+  color: #a8b9be;
+}
+#game-hud #stance.is-crouched {
+  color: #9ef6d6;
+  border-color: #63e3c280;
+  background: #103b36dd;
+}
+#game-hud #crouch-button {
+  width: 64px;
+  height: 64px;
+  font-size: 9px;
+  font-weight: 800;
+  -webkit-touch-callout: none;
+}
+#game-hud #crouch-button[aria-pressed="true"] {
+  border-color: #8ef1cb;
+  color: #b5ffe2;
+  background: #176854d9;
+  box-shadow: 0 0 0 3px #63e3c220;
+}
+#game-hud #hit-marker {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: #e9ffed;
+  font: 38px/1 system-ui, sans-serif;
+  text-shadow: 0 1px 4px #000;
+  opacity: 0;
+  pointer-events: none;
+}
+#game-hud #hit-marker.is-headshot { color: #ffb976; }
+#game-hud:not(.gameplay-active) #hit-marker { display: none; }
